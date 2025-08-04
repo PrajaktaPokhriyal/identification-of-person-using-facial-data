@@ -1,0 +1,249 @@
+import cv2
+import numpy as np
+from PIL import Image
+import os
+import tkinter as tk
+from tkinter import messagebox
+import csv
+from deepface import DeepFace
+
+# Create main Tkinter window
+window = tk.Tk()
+window.title("AI-Based Solution for Identification of a Person using Facial Data")
+window.config(background="light pink")
+
+# GUI components
+l1 = tk.Label(window, text="Name", font=("Arial", 20))
+l1.grid(row=0, column=0, pady=10, padx=10)
+t1 = tk.Entry(window, width=60, bd=3, font=("Arial", 14))
+t1.grid(row=0, column=1, pady=10, padx=10)
+
+# Directory and files
+data_dir = "E:/Prajakta Pokhriyal/PYTHON/Face Recognition/pic"
+details_file = "person_details.csv"
+
+# Ensure the details file exists
+if not os.path.exists(details_file):
+    with open(details_file, mode='w', newline='') as file:
+        writer = csv.writer(file)
+        writer.writerow(["ID", "Name"])
+
+# Helper function to read and validate CSV data
+def read_csv(file_path):
+    data = []
+    if os.path.exists(file_path):
+        with open(file_path, mode='r') as file:
+            reader = csv.reader(file)
+            next(reader, None)  # Skip header row
+            for row in reader:
+                if len(row) >= 2 and row[0].isdigit():
+                    data.append([int(row[0]), row[1].strip()])
+    return data
+
+# Helper function to write new details to CSV
+def write_to_csv(file_path, row_data):
+    with open(file_path, mode='a', newline='') as file:
+        writer = csv.writer(file)
+        writer.writerow(row_data)
+
+# Generate Data
+def generate_data():
+    name = t1.get().strip()
+    if name == "":
+        messagebox.showinfo('Result', 'Please provide all details.')
+        return
+
+    existing_details = read_csv(details_file)
+    similar_face = False
+
+    for record in existing_details:
+        if name.lower() == record[1].lower():
+            messagebox.showerror("Error", f"The person '{name}' is already in the database.")
+            similar_face = True  # Check for same name in data, prevent generating new data for the same name
+            break
+
+    if not similar_face:
+        os.makedirs(data_dir, exist_ok=True)
+        new_id = max((record[0] for record in existing_details), default=0) + 1
+        write_to_csv(details_file, [new_id, name])
+
+        video_capture = cv2.VideoCapture(0)
+        face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+        count = 0
+
+        while True:
+            ret, frame = video_capture.read()
+            if not ret:
+                messagebox.showerror("Error", "Failed to capture video.")
+                break
+
+            gray_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = face_cascade.detectMultiScale(gray_frame, 1.1, 10)
+
+            for (x, y, w, h) in faces:
+                count += 1
+                face = gray_frame[y:y + h, x:x + w]
+                file_name = f"{data_dir}/{new_id}_{count}.jpg"
+                cv2.imwrite(file_name, face)
+                cv2.rectangle(frame, (x, y), (x + w, y + h), (255, 0, 0), 2)
+
+            cv2.imshow("Face Capture - Press 'q' to stop", frame)
+
+            if count >= 50 or cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
+        video_capture.release()
+        cv2.destroyAllWindows()
+        messagebox.showinfo('Result', f'Data generation completed! {count} images saved.')
+
+# Train Classifier
+def train_classifier():
+    if not os.path.exists(data_dir):
+        messagebox.showerror("Error", "No data available to train. Please generate data first.")
+        return
+
+    path = [os.path.join(data_dir, f) for f in os.listdir(data_dir) if f.endswith(('.jpg', '.jpeg', '.png'))]
+    faces = []
+    ids = []
+
+    for image_path in path:
+        pil_img = Image.open(image_path).convert('L')
+        image_np = np.array(pil_img, 'uint8')
+        face_id = int(os.path.split(image_path)[-1].split('_')[0])
+        faces.append(image_np)
+        ids.append(face_id)
+
+    ids = np.array(ids)
+    recognizer = cv2.face.LBPHFaceRecognizer_create()
+    recognizer.train(faces, ids)
+    recognizer.write("classifier.xml")
+    messagebox.showinfo('Result', 'Training data completed successfully.')
+
+# Detect Face
+def detect_face():
+    if not os.path.exists(details_file):
+        messagebox.showerror("Error", "No person details available. Please generate data first.")
+        return
+
+    id_to_details = {row[0]: row[1] for row in read_csv(details_file)}
+    if not os.path.exists("classifier.xml"):
+        messagebox.showerror("Error", "No trained classifier found. Please train the classifier first.")
+        return
+
+    face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+    clf = cv2.face.LBPHFaceRecognizer_create()
+    clf.read("classifier.xml")
+    video_capture = cv2.VideoCapture(0)
+
+    while True:
+        ret, img = video_capture.read()
+        if not ret:
+            print("Failed to capture video.")
+            break
+
+        gray_image = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        faces = face_cascade.detectMultiScale(gray_image, 1.1, 10)
+
+        for (x, y, w, h) in faces:
+            id, pred = clf.predict(gray_image[y:y + h, x:x + w])
+            confidence = int(100 * (1 - pred / 300))
+            details = id_to_details.get(id, "Unknown") if confidence > 77 else "Unknown"
+            color = (0, 255, 0) if confidence > 77 else (0, 0, 255)
+            cv2.putText(img, f"{details} ({confidence}%)", (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+            cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
+
+        cv2.imshow("Face Recognition", img)
+        if cv2.waitKey(1) == 13:
+            break
+
+    video_capture.release()
+    cv2.destroyAllWindows()
+
+# Detect Age
+def detect_age():
+    face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+    cap = cv2.VideoCapture(0)
+
+    def estimate_age(face_width):
+        if face_width < 100:
+            return "Age: 0-12"
+        elif 100 <= face_width < 150:
+            return "Age: 13-18"
+        elif 150 <= face_width < 200:
+            return "Age: 19-25"
+        elif 200 <= face_width < 250:
+            return "Age: 25-35"
+        elif 250 <= face_width < 280:
+            return "Age: 35-50"
+        else:
+            return "Age: 51+"
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            print("Error: Failed to capture frame")
+            break
+
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
+
+        for (x, y, w, h) in faces:
+            cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
+            age = estimate_age(w)
+            cv2.putText(frame, age, (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 0, 0), 2)
+
+        cv2.imshow("Age Estimation", frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+
+    cap.release()
+    cv2.destroyAllWindows()
+
+# Detect Emotion
+def detect_emotion():
+    cap = cv2.VideoCapture(0)
+    face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            print("Error: Failed to capture frame")
+            break
+
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
+
+        for (x, y, w, h) in faces:
+            cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
+            face = frame[y:y + h, x:x + w]
+            try:
+                emotion = DeepFace.analyze(face, actions=['emotion'], enforce_detection=False)
+                emotion_label = max(emotion[0]['emotion'], key=emotion[0]['emotion'].get)
+                cv2.putText(frame, f"{emotion_label}", (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+            except Exception as e:
+                print(f"Emotion detection failed: {e}")
+
+        cv2.imshow("Emotion Detection", frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+
+    cap.release()
+    cv2.destroyAllWindows()
+
+# GUI buttons
+btn_generate = tk.Button(window, text="Generate Data", font=("Arial", 14), command=generate_data)
+btn_generate.grid(row=1, column=0, pady=10, padx=10)
+
+btn_train = tk.Button(window, text="Train Classifier", font=("Arial", 14), command=train_classifier)
+btn_train.grid(row=1, column=1, pady=10, padx=10)
+
+btn_detect = tk.Button(window, text="Detect Face", font=("Arial", 14), command=detect_face)
+btn_detect.grid(row=2, column=0, pady=10, padx=10)
+
+btn_age = tk.Button(window, text="Detect Age", font=("Arial", 14), command=detect_age)
+btn_age.grid(row=2, column=1, pady=10, padx=10)
+
+btn_emotion = tk.Button(window, text="Detect Emotion", font=("Arial", 14), command=detect_emotion)
+btn_emotion.grid(row=3, column=0, pady=10, padx=10)
+
+window.mainloop()
